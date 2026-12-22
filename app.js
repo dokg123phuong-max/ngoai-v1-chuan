@@ -20,6 +20,7 @@
     shuffleQ: false,
     shuffleOpt: false,
     autoExplain: true,
+    updatedAt: 0,
   });
 
   const loadState = () => {
@@ -45,6 +46,7 @@
         shuffleQ: !!raw.shuffleQ,
         shuffleOpt: !!raw.shuffleOpt,
         autoExplain: raw.autoExplain !== false,
+        updatedAt: Number(raw.updatedAt) || 0,
       };
     } catch {
       return emptyState();
@@ -112,6 +114,7 @@
         shuffleQ: state.shuffleQ,
         shuffleOpt: state.shuffleOpt,
         autoExplain: state.autoExplain,
+        updatedAt: state.updatedAt || Date.now(),
       }));
     } catch {
       // Fallback: drop optOrders if storage quota is tight
@@ -130,7 +133,90 @@
         }));
       } catch {}
     }
+    if (typeof scheduleCloudPush === 'function') scheduleCloudPush();
   };
+
+  const BC_APP_ID = 'chuan';
+  let cloudPushTimer = null;
+  let suppressCloudPush = false;
+
+  function buildCloudPayload() {
+    const cursorObj = state.topicCursor;
+    return {
+      answered: state.answered,
+      star: [...state.star],
+      cursor: cursorObj,
+      updatedAt: Number(state.updatedAt) || Date.now(),
+    };
+  }
+
+  function scheduleCloudPush() {
+    if (suppressCloudPush || !window.BC_AUTH?.pushProgress) return;
+    clearTimeout(cloudPushTimer);
+    cloudPushTimer = setTimeout(() => {
+      state.updatedAt = Date.now();
+      window.BC_AUTH.pushProgress(BC_APP_ID, buildCloudPayload());
+    }, 1500);
+  }
+
+  async function pullAndMergeCloudProgress() {
+    if (!window.BC_AUTH?.pullProgress) return;
+    const remote = await window.BC_AUTH.pullProgress(BC_APP_ID);
+    if (!remote || !remote.ok) return;
+    const localUpdated = Number(state.updatedAt) || 0;
+    const remoteResetAt = Number(remote.resetAt) || 0;
+
+    if (remoteResetAt > localUpdated) {
+      suppressCloudPush = true;
+      state = {
+        ...emptyState(),
+        shuffleQ: state.shuffleQ,
+        shuffleOpt: state.shuffleOpt,
+        autoExplain: state.autoExplain,
+        updatedAt: remoteResetAt,
+      };
+      saveState(false);
+      suppressCloudPush = false;
+      if (!session) renderHome();
+      return;
+    }
+
+    const rp = remote.payload;
+    if (!rp || typeof rp !== 'object') {
+      if (Object.keys(state.answered).length > 0) scheduleCloudPush();
+      return;
+    }
+
+    let changed = false;
+    const rAns = rp.answered && typeof rp.answered === 'object' ? rp.answered : {};
+    for (const [qidStr, rRec] of Object.entries(rAns)) {
+      if (!rRec || typeof rRec !== 'object') continue;
+      const qid = Number(qidStr);
+      const lRec = state.answered[qid];
+      const rTs = Number(rRec.ts) || Number(remote.updatedAt) || 0;
+      const lTs = Number(lRec?.ts) || 0;
+      if (!lRec || rTs > lTs) {
+        state.answered[qid] = { chosen: Array.isArray(rRec.chosen) ? rRec.chosen.slice() : [], correct: !!rRec.correct, ts: rTs };
+        if (rRec.correct) { state.done.add(qid); state.wrong.delete(qid); }
+        else { state.done.delete(qid); state.wrong.add(qid); }
+        changed = true;
+      }
+    }
+    if (Array.isArray(rp.star)) {
+      for (const sid of rp.star) {
+        if (!state.star.has(sid)) { state.star.add(sid); changed = true; }
+      }
+    }
+    if (changed) {
+      state.updatedAt = Math.max(localUpdated, Number(remote.updatedAt) || 0);
+      suppressCloudPush = true;
+      saveState(false);
+      suppressCloudPush = false;
+      if (!session) renderHome();
+    } else if (Object.keys(state.answered).length > Object.keys(rAns).length) {
+      scheduleCloudPush();
+    }
+  }
 
   const esc = (s) => String(s)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -400,7 +486,7 @@
     }
 
     exitQuizChrome();
-    topSubtitle.textContent = `${TOPICS.length} chuyên khoa`;
+    topSubtitle.textContent = `BeanChaos • ${TOPICS.length} chuyên khoa`;
 
     const stats = countAnsweredOverall();
     const wrongCount = state.wrong.size;
@@ -557,7 +643,7 @@
 
   // --- Record Answer ---
   const recordPracticeResult = (qid, chosen, ok) => {
-    state.answered[qid] = { chosen: chosen.slice(), correct: !!ok };
+    state.answered[qid] = { chosen: chosen.slice(), correct: !!ok, ts: Date.now() };
     if (ok) {
       state.done.add(qid);
       state.wrong.delete(qid);
@@ -731,7 +817,7 @@
       const rec = session.answers.get(q.id) || { chosen: [] };
       const ok = isCorrectAnswer(q, rec.chosen);
       session.answers.set(q.id, { chosen: rec.chosen, revealed: true, correct: ok });
-      state.answered[q.id] = { chosen: rec.chosen.slice(), correct: ok };
+      state.answered[q.id] = { chosen: rec.chosen.slice(), correct: ok, ts: Date.now() };
       if (ok) { right++; state.done.add(q.id); state.wrong.delete(q.id); }
       else { state.done.delete(q.id); state.wrong.add(q.id); }
     }
@@ -880,6 +966,7 @@
     $('chkShuffleOpt').checked = state.shuffleOpt;
     $('chkAutoExplain').checked = state.autoExplain;
     applyThemeUI();
+    window.BC_AUTH?.updateAccountUI?.();
     $('settingsDialog').showModal();
   };
   $('chkShuffleQ').onchange = (e) => { state.shuffleQ = e.target.checked; saveState(); };
@@ -904,7 +991,11 @@
     resetConfirmArmed = false;
     stopTimer();
     session = null;
+    state.updatedAt = Date.now();
+    suppressCloudPush = true;
     saveState(false);
+    suppressCloudPush = false;
+    window.BC_AUTH?.clearProgress?.(BC_APP_ID);
     $('settingsDialog').close();
     renderHome();
   };
@@ -974,9 +1065,11 @@
     if (document.visibilityState === 'hidden') saveState(true);
   });
 
+  if ($('btnLogoutDevice')) $('btnLogoutDevice').onclick = () => { $('btnLogoutDevice').disabled = true; window.BC_AUTH?.logout?.(); };
   initDialogs();
   applyThemeUI();
   renderHome();
+  pullAndMergeCloudProgress();
 
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
