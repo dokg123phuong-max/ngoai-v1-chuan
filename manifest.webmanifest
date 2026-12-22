@@ -1,7 +1,7 @@
 {
-  "name": "Ôn Thi Ngoại V1 Chuẩn (1.792 Câu • Đã Tách V2)",
-  "short_name": "Ngoại V1 Chuẩn",
-  "description": "Ứng dụng PWA luyện 1.792 câu trắc nghiệm Ngoại Cơ Sở Vòng 1 bản mới (đã tách V2), kèm 53 mục Bảng Con số Vàng nâng cấp và chạy 100% offline.",
+  "name": "Ôn Thi Ngoại V1",
+  "short_name": "Ngoại V1",
+  "description": "Luyện thi trắc nghiệm Ngoại Cơ Sở Vòng 1 offline.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
