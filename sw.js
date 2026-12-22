@@ -1,4 +1,4 @@
-﻿const CACHE_NAME = 'ngoai-v1-chuan-pwa-v3';
+﻿const CACHE_NAME = 'ngoai-v1-chuan-pwa-v4';
 const ASSETS = [
   './',
   './index.html',
